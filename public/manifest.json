@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "SyncRoom \u2014 Watch together",
+  "short_name": "SyncRoom",
+  "description": "Watch videos together and leave timestamped feedback.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#101116",
+  "theme_color": "#101116",
+  "categories": [
+    "entertainment",
+    "social"
+  ]
+}

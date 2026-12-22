@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101116">
+  <meta name="description" content="Watch videos together and leave timestamped feedback with SyncRoom.">
+  <link rel="manifest" href="/manifest.json">
+  <title>SyncRoom — Watch together</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101116; --panel: #191b24; --panel2: #20232e; --line: #303441;
+      --text: #f4f5f8; --muted: #a1a6b5; --accent: #8b7cff; --accent2: #6e5cf3;
+      --green: #55d6a1; --danger: #ff7777;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 15% 0%, #25213d 0, transparent 34%), var(--bg); color: var(--text); font: 15px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    button, input, textarea { font: inherit; }
+    button { cursor: pointer; border: 0; border-radius: 10px; padding: 10px 14px; color: white; background: var(--accent2); font-weight: 650; }
+    button:hover { filter: brightness(1.12); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    input, textarea { width: 100%; border: 1px solid var(--line); border-radius: 10px; background: #11131a; color: var(--text); padding: 11px 12px; outline: none; }
+    input:focus, textarea:focus { border-color: var(--accent); }
+    textarea { min-height: 78px; resize: vertical; }
+    .topbar { height: 68px; display: flex; align-items: center; justify-content: space-between; padding: 0 clamp(16px, 4vw, 54px); border-bottom: 1px solid #ffffff12; background: #101116c9; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; letter-spacing: -.5px; }
+    .brand-mark { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: linear-gradient(135deg, #a89cff, #6652ed); }
+    .top-status { color: var(--muted); font-size: 13px; }
+    main { width: min(1200px, calc(100% - 32px)); margin: 32px auto 60px; }
+    .welcome { max-width: 720px; margin: 6vh auto 0; text-align: center; }
+    .eyebrow { color: #b5adff; text-transform: uppercase; font-size: 11px; font-weight: 800; letter-spacing: 2px; }
+    h1 { margin: 10px 0; font-size: clamp(32px, 5vw, 52px); line-height: 1.08; letter-spacing: -2px; }
+    .sub { color: var(--muted); margin: 0 auto 28px; max-width: 560px; }
+    .join-card { text-align: left; background: #191b24eF; border: 1px solid var(--line); border-radius: 18px; padding: 22px; box-shadow: 0 20px 70px #0005; }
+    .field-label { display: block; margin: 0 0 7px; color: #c7cad4; font-size: 13px; font-weight: 650; }
+    .room-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+    .secondary { background: #303344; }
+    .join-row { display: flex; gap: 8px; margin-top: 8px; }
+    .join-row input { letter-spacing: 3px; text-align: center; font-weight: 800; }
+    .hint { color: var(--muted); font-size: 12px; margin-top: 14px; }
+    .hidden { display: none !important; }
+    .room-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+    .room-title { font-size: 22px; font-weight: 800; }
+    .room-meta { color: var(--muted); font-size: 13px; }
+    .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .outline { background: transparent; border: 1px solid var(--line); color: var(--text); }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, .85fr); gap: 18px; align-items: start; }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+    .video-panel { padding: 14px; }
+    .video-bar { display: flex; gap: 8px; margin-bottom: 12px; }
+    .video-bar input { flex: 1; }
+    .video-wrap { position: relative; aspect-ratio: 16 / 9; background: #08090d; border-radius: 12px; overflow: hidden; }
+    #player { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .empty-video { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--muted); pointer-events: none; }
+    .empty-video strong { display: block; color: var(--text); font-size: 18px; margin-bottom: 5px; }
+    .video-info { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; color: var(--muted); font-size: 12px; }
+    .sync-pill { color: var(--green); background: #55d6a114; border: 1px solid #55d6a133; border-radius: 20px; padding: 4px 9px; }
+    .reaction-row { display: flex; gap: 7px; margin-top: 12px; flex-wrap: wrap; }
+    .reaction { background: var(--panel2); border: 1px solid var(--line); font-size: 18px; padding: 5px 10px; }
+    .sidebar { min-height: 520px; }
+    .tabs { display: flex; border-bottom: 1px solid var(--line); padding: 8px; gap: 5px; }
+    .tab { flex: 1; background: transparent; color: var(--muted); }
+    .tab.active { background: #343047; color: white; }
+    .tab-content { padding: 14px; }
+    .chat-list { height: 330px; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 3px 2px 12px; }
+    .chat-item { background: var(--panel2); border-radius: 10px; padding: 9px 11px; overflow-wrap: anywhere; }
+    .chat-name { font-size: 12px; font-weight: 800; color: #b8afff; margin-right: 7px; }
+    .chat-time { float: right; color: #777e90; font-size: 10px; }
+    .chat-form { display: flex; gap: 7px; }
+    .chat-form input { min-width: 0; }
+    .notes-form { display: grid; gap: 8px; }
+    .notes-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 10px; }
+    .notes-list { max-height: 365px; overflow: auto; display: flex; flex-direction: column; gap: 9px; margin-top: 14px; }
+    .note { border: 1px solid var(--line); background: var(--panel2); border-radius: 11px; padding: 10px; }
+    .note.done { opacity: .55; }
+    .note-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .timestamp { color: #b9b0ff; background: transparent; padding: 0; font-size: 12px; }
+    .note-text { margin: 8px 0; overflow-wrap: anywhere; }
+    .note-foot { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; align-items: center; }
+    .check { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+    .check input { width: auto; accent-color: var(--accent); }
+    .members { margin-top: 18px; padding: 14px; }
+    .members-title { font-size: 13px; font-weight: 800; margin-bottom: 9px; }
+    .member-list { display: flex; flex-wrap: wrap; gap: 7px; }
+    .member { background: var(--panel2); color: #c8cad4; padding: 5px 9px; border-radius: 20px; font-size: 12px; }
+    .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #292c38; border: 1px solid #4a4e60; padding: 10px 15px; border-radius: 10px; box-shadow: 0 10px 30px #0008; z-index: 10; }
+    .reaction-pop { position: fixed; right: 22px; bottom: 25px; font-size: 38px; pointer-events: none; animation: rise 1.7s ease-out forwards; z-index: 9; }
+    @keyframes rise { from { opacity: 0; transform: translateY(20px) scale(.7); } 20% { opacity: 1; } to { opacity: 0; transform: translateY(-110px) scale(1.3); } }
+    @media (max-width: 850px) { .layout { grid-template-columns: 1fr; } .sidebar { min-height: 0; } .chat-list { height: 260px; } .welcome { margin-top: 3vh; } }
+    @media (max-width: 520px) { main { width: min(100% - 20px, 1200px); margin-top: 18px; } .room-actions { grid-template-columns: 1fr; } .join-card { padding: 16px; } .video-bar { flex-direction: column; } .head-actions { width: 100%; } .head-actions button { flex: 1; } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">▶</span> SyncRoom</div>
+    <div class="top-status" id="connectionStatus">Connecting…</div>
+  </header>
+
+  <main>
+    <section id="welcome" class="welcome">
+      <div class="eyebrow">Watch together · Review together</div>
+      <h1>Every frame, <span style="color:#a99cff">in sync.</span></h1>
+      <p class="sub">Create a private room, invite your team, and turn video feedback into clear, timestamped notes.</p>
+      <div class="join-card">
+        <label class="field-label" for="nickname">Your nickname</label>
+        <input id="nickname" maxlength="24" autocomplete="nickname" placeholder="e.g. Alex">
+        <div class="room-actions">
+          <button id="createBtn">＋ Create a room</button>
+          <div>
+            <label class="field-label" for="roomCode">Join with a 6-digit code</label>
+            <div class="join-row">
+              <input id="roomCode" maxlength="6" inputmode="numeric" placeholder="000000">
+              <button id="joinBtn" class="secondary">Join</button>
+            </div>
+          </div>
+        </div>
+        <p class="hint">No account needed. Anyone with the room code or invite link can join.</p>
+      </div>
+    </section>
+
+    <section id="roomView" class="hidden">
+      <div class="room-head">
+        <div>
+          <div class="room-title">Your SyncRoom <span id="roomCodeLabel" style="color:#b8afff"></span></div>
+          <div class="room-meta" id="roomRole">You are in the room</div>
+        </div>
+        <div class="head-actions">
+          <button class="outline" id="copyInviteBtn">Copy invite link</button>
+          <button class="outline" id="leaveBtn">Leave room</button>
+        </div>
+      </div>
+
+      <div class="layout">
+        <section>
+          <div class="panel video-panel">
+            <div class="video-bar" id="hostVideoBar">
+              <input id="videoUrl" placeholder="Paste a YouTube video URL or 11-character video ID">
+              <button id="loadVideoBtn">Load video</button>
+            </div>
+            <div class="video-wrap">
+              <div id="player"></div>
+              <div id="emptyVideo" class="empty-video"><div><strong>Ready when you are</strong>Host can paste a YouTube link above to start the watch party.</div></div>
+            </div>
+            <div class="video-info"><span id="videoStatus">Waiting for a video</span><span class="sync-pill">● Live sync</span></div>
+            <div class="reaction-row" aria-label="Send a reaction">
+              <button class="reaction" data-emoji="👏" title="Clap">👏</button>
+              <button class="reaction" data-emoji="❤️" title="Love">❤️</button>
+              <button class="reaction" data-emoji="😂" title="Laugh">😂</button>
+              <button class="reaction" data-emoji="🔥" title="Fire">🔥</button>
+              <button class="reaction" data-emoji="👍" title="Like">👍</button>
+              <button class="reaction" data-emoji="😮" title="Wow">😮</button>
+              <button class="reaction" data-emoji="💡" title="Idea">💡</button>
+              <button class="reaction" data-emoji="🎯" title="Target">🎯</button>
+            </div>
+          </div>
+          <div class="panel members">
+            <div class="members-title">In this room</div>
+            <div id="memberList" class="member-list"></div>
+          </div>
+        </section>
+
+        <aside class="panel sidebar">
+          <div class="tabs">
+            <button class="tab active" data-tab="chat">Live chat</button>
+            <button class="tab" data-tab="notes">Feedback notes</button>
+          </div>
+          <div id="chatTab" class="tab-content">
+            <div id="chatList" class="chat-list"></div>
+            <form id="chatForm" class="chat-form">
+              <input id="chatInput" maxlength="500" placeholder="Write a message…" autocomplete="off">
+              <button type="submit">Send</button>
+            </form>
+          </div>
+          <div id="notesTab" class="tab-content hidden">
+            <div class="notes-head"><strong>Review notes</strong><button class="outline" id="exportBtn">Export .txt</button></div>
+            <form id="noteForm" class="notes-form">
+              <textarea id="noteInput" maxlength="1000" placeholder="What should be changed at this moment?"></textarea>
+              <button type="submit">＋ Pin note at current time</button>
+            </form>
+            <div class="hint">Click a timestamp to seek everyone to that moment. Check a note when it is done.</div>
+            <div id="notesList" class="notes-list"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    const $ = (id) => document.getElementById(id);
+    let roomCode = null;
+    let hostId = null;
+    let isHost = false;
+    let player = null;
+    let playerReady = false;
+    let suppressPlayerEvents = false;
+    let lastHostHeartbeat = 0;
+    let currentVideoId = null;
+    let toastTimer = null;
+    let currentMembers = [];
+
+    function toast(message) {
+      $("toast").textContent = message;
+      $("toast").classList.remove("hidden");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => $("toast").classList.add("hidden"), 2600);
+    }
+
+    function nickname() {
+      return $("nickname").value.trim().slice(0, 24) || "Guest";
+    }
+
+    function formatTime(seconds) {
+      const s = Math.max(0, Math.floor(Number(seconds) || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
+    }
+
+    function parseVideoId(input) {
+      const value = input.trim();
+      if (/^[a-zA-Z0-9_-]{11}$/.test(value)) return value;
+      try {
+        const url = new URL(value);
+        if (url.hostname === "youtu.be" || url.hostname.endsWith(".youtu.be")) {
+          return url.pathname.split("/").filter(Boolean)[0] || null;
+        }
+        if (url.hostname.includes("youtube.com")) {
+          if (url.pathname === "/watch") return url.searchParams.get("v");
+          const parts = url.pathname.split("/").filter(Boolean);
+          if (["embed", "shorts", "live"].includes(parts[0])) return parts[1] || null;
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    function setHostUI() {
+      $("hostVideoBar").classList.toggle("hidden", !isHost);
+      $("roomRole").textContent = isHost ? "You are the host · You control playback and video changes" : "You are a guest · Playback is controlled by the host";
+    }
+
+    function createOrJoin(action, code) {
+      const event = action === "create" ? "room:create" : "room:join";
+      socket.emit(event, { nickname: nickname(), code }, (result) => {
+        if (!result?.ok) return toast(result?.error || "Could not enter room.");
+        enterRoom(result);
+      });
+    }
+
+    function enterRoom(result) {
+      roomCode = result.code;
+      hostId = result.hostId;
+      isHost = socket.id === hostId;
+      $("welcome").classList.add("hidden");
+      $("roomView").classList.remove("hidden");
+      $("roomCodeLabel").textContent = `#${roomCode}`;
+      setHostUI();
+      renderMembers(result.state.participants || []);
+      $("chatList").innerHTML = "";
+      $("notesList").innerHTML = "";
+      (result.state.chat || []).forEach(addChatMessage);
+      (result.state.notes || []).forEach(addNote);
+      if (result.state.videoId) {
+        currentVideoId = result.state.videoId;
+        loadPlayer(result.state.videoId, result.state.currentTime || 0, result.state.playing);
+      } else {
+        $("emptyVideo").classList.remove("hidden");
+      }
+      toast(isHost ? "Room created. Invite your team!" : "Joined room successfully.");
+    }
+
+    function loadPlayer(videoId, startAt = 0, shouldPlay = false) {
+      currentVideoId = videoId;
+      $("emptyVideo").classList.add("hidden");
+      $("videoStatus").textContent = `YouTube video · ${videoId}`;
+      if (!window.YT || !window.YT.Player) {
+        window.pendingVideo = { videoId, startAt, shouldPlay };
+        return;
+      }
+      if (!player) {
+        player = new YT.Player("player", {
+          videoId,
+          playerVars: { playsinline: 1, rel: 0, modestbranding: 1 },
+          events: {
+            onReady: () => {
+              playerReady = true;
+              if (window.pendingVideo) {
+                const pending = window.pendingVideo;
+                window.pendingVideo = null;
+                applyRemoteState(pending.videoId, pending.startAt, pending.shouldPlay);
+              }
+            },
+            onStateChange: onPlayerStateChange,
+            onError: () => toast("This YouTube video could not be played. Check its URL or embedding permissions.")
+          }
+        });
+      } else if (playerReady) {
+        applyRemoteState(videoId, startAt, shouldPlay);
+      } else {
+        window.pendingVideo = { videoId, startAt, shouldPlay };
+      }
+    }
+
+    function applyRemoteState(videoId, time, playing) {
+      if (!playerReady || !player) return;
+      suppressPlayerEvents = true;
+      if (player.getVideoData()?.video_id !== videoId) player.loadVideoById({ videoId, startSeconds: Math.max(0, time || 0) });
+      else {
+        player.seekTo(Math.max(0, time || 0), true);
+        if (playing) player.playVideo(); else player.pauseVideo();
+      }
+      setTimeout(() => { suppressPlayerEvents = false; }, 900);
+    }
+
+    function onPlayerStateChange(event) {
+      if (!isHost || suppressPlayerEvents || !roomCode) return;
+      if (event.data === YT.PlayerState.PLAYING) {
+        socket.emit("video:control", { action: "play", currentTime: player.getCurrentTime() });
+      } else if (event.data === YT.PlayerState.PAUSED) {
+        socket.emit("video:control", { action: "pause", currentTime: player.getCurrentTime() });
+      }
+    }
+
+    function renderMembers(members) {
+      currentMembers = members;
+      $("memberList").innerHTML = "";
+      members.forEach((member) => {
+        const el = document.createElement("span");
+        el.className = "member";
+        el.textContent = member.nickname + (member.id === hostId ? " · host" : "");
+        $("memberList").appendChild(el);
+      });
+    }
+
+    function addChatMessage(item) {
+      const row = document.createElement("div");
+      row.className = "chat-item";
+      const name = document.createElement("span");
+      name.className = "chat-name";
+      name.textContent = item.nickname;
+      const time = document.createElement("span");
+      time.className = "chat-time";
+      time.textContent = new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const message = document.createElement("div");
+      message.textContent = item.message;
+      row.append(name, time, message);
+      $("chatList").appendChild(row);
+      $("chatList").scrollTop = $("chatList").scrollHeight;
+    }
+
+    function addNote(note) {
+      if ($(`note-${note.id}`)) return;
+      const card = document.createElement("div");
+      card.className = "note" + (note.done ? " done" : "");
+      card.id = `note-${note.id}`;
+      const top = document.createElement("div");
+      top.className = "note-top";
+      const jump = document.createElement("button");
+      jump.className = "timestamp";
+      jump.textContent = "▶ " + formatTime(note.time);
+      jump.addEventListener("click", () => {
+        if (isHost) {
+          if (playerReady) {
+            player.seekTo(note.time, true);
+            socket.emit("video:control", { action: "seek", currentTime: note.time });
+          }
+        } else {
+          socket.emit("notes:jump-request", { time: note.time });
+        }
+      });
+      const check = document.createElement("label");
+      check.className = "check";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = Boolean(note.done);
+      checkbox.addEventListener("change", () => socket.emit("notes:toggle", { id: note.id, done: checkbox.checked }));
+      check.append(checkbox, document.createTextNode("Done"));
+      top.append(jump, check);
+      const text = document.createElement("div");
+      text.className = "note-text";
+      text.textContent = note.text;
+      const foot = document.createElement("div");
+      foot.className = "note-foot";
+      const author = document.createElement("span");
+      author.textContent = "By " + note.nickname;
+      foot.appendChild(author);
+      card.append(top, text, foot);
+      $("notesList").appendChild(card);
+    }
+
+    function updateNote(note) {
+      const old = $(`note-${note.id}`);
+      if (!old) return addNote(note);
+      old.classList.toggle("done", Boolean(note.done));
+      const checkbox = old.querySelector('input[type="checkbox"]');
+      if (checkbox) checkbox.checked = Boolean(note.done);
+    }
+
+    $("createBtn").addEventListener("click", () => createOrJoin("create"));
+    $("joinBtn").addEventListener("click", () => {
+      const code = $("roomCode").value.trim();
+      if (!/^\d{6}$/.test(code)) return toast("Enter a valid 6-digit room code.");
+      createOrJoin("join", code);
+    });
+    $("roomCode").addEventListener("input", (event) => { event.target.value = event.target.value.replace(/\D/g, "").slice(0, 6); });
+
+    $("loadVideoBtn").addEventListener("click", () => {
+      if (!isHost) return;
+      const videoId = parseVideoId($("videoUrl").value);
+      if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return toast("Please enter a valid YouTube URL or video ID.");
+      socket.emit("video:change", { videoId });
+    });
+
+    $("copyInviteBtn").addEventListener("click", async () => {
+      const url = new URL(location.href);
+      url.searchParams.set("room", roomCode);
+      try {
+        await navigator.clipboard.writeText(url.toString());
+        toast("Invite link copied.");
+      } catch (_) {
+        window.prompt("Copy this invite link:", url.toString());
+      }
+    });
+
+    $("leaveBtn").addEventListener("click", () => {
+      socket.emit("room:leave");
+      roomCode = null;
+      hostId = null;
+      isHost = false;
+      currentVideoId = null;
+      if (player && player.destroy) { player.destroy(); player = null; playerReady = false; }
+      $("roomView").classList.add("hidden");
+      $("welcome").classList.remove("hidden");
+      $("roomCode").value = "";
+    });
+
+    $("chatForm").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = $("chatInput");
+      const message = input.value.trim();
+      if (!message) return;
+      socket.emit("chat:send", { message });
+      input.value = "";
+    });
+
+    $("noteForm").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const text = $("noteInput").value.trim();
+      if (!text) return toast("Write a note first.");
+      if (!playerReady || !player) return toast("Load a video before adding a timestamped note.");
+      socket.emit("notes:add", { text, currentTime: player.getCurrentTime() });
+      $("noteInput").value = "";
+    });
+
+    $("exportBtn").addEventListener("click", () => {
+      const cards = [...$("notesList").querySelectorAll(".note")];
+      if (!cards.length) return toast("There are no notes to export yet.");
+      const lines = ["SyncRoom feedback notes", `Room: ${roomCode}`, `Exported: ${new Date().toLocaleString()}`, ""];
+      cards.forEach((card) => {
+        const time = card.querySelector(".timestamp")?.textContent || "";
+        const text = card.querySelector(".note-text")?.textContent || "";
+        const author = card.querySelector(".note-foot")?.textContent || "";
+        const done = card.querySelector('input[type="checkbox"]')?.checked ? "[DONE]" : "[OPEN]";
+        lines.push(`${done} ${time} — ${text} (${author})`);
+      });
+      const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `syncroom-${roomCode}-notes.txt`;
+      link.click();
+      URL.revokeObjectURL(link.href);
+    });
+
+    document.querySelectorAll(".tab").forEach((button) => {
+      button.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab === button));
+        $("chatTab").classList.toggle("hidden", button.dataset.tab !== "chat");
+        $("notesTab").classList.toggle("hidden", button.dataset.tab !== "notes");
+      });
+    });
+
+    document.querySelectorAll(".reaction").forEach((button) => {
+      button.addEventListener("click", () => socket.emit("reaction:send", { emoji: button.dataset.emoji }));
+    });
+
+    socket.on("connect", () => {
+      $("connectionStatus").textContent = "● Connected";
+      $("connectionStatus").style.color = "var(--green)";
+      const inviteCode = new URLSearchParams(location.search).get("room");
+      if (inviteCode && !roomCode && /^\d{6}$/.test(inviteCode)) {
+        $("roomCode").value = inviteCode;
+        createOrJoin("join", inviteCode);
+      }
+    });
+    socket.on("disconnect", () => {
+      $("connectionStatus").textContent = "Reconnecting…";
+      $("connectionStatus").style.color = "var(--muted)";
+    });
+    socket.on("room:members", renderMembers);
+    socket.on("room:host", ({ hostId: nextHost }) => {
+      hostId = nextHost;
+      isHost = socket.id === hostId;
+      setHostUI();
+      toast(isHost ? "You are now the room host." : "The room host changed.");
+    });
+    socket.on("video:change", ({ videoId, by }) => {
+      currentVideoId = videoId;
+      loadPlayer(videoId, 0, false);
+      if (by !== socket.id) toast("Host changed the video.");
+    });
+    socket.on("video:control", ({ action, currentTime, by }) => {
+      if (by === socket.id && isHost) return;
+      if (!playerReady || !player) return;
+      suppressPlayerEvents = true;
+      if (action === "seek") player.seekTo(currentTime, true);
+      if (action === "play") { player.seekTo(currentTime, true); player.playVideo(); }
+      if (action === "pause") { player.seekTo(currentTime, true); player.pauseVideo(); }
+      setTimeout(() => { suppressPlayerEvents = false; }, 700);
+    });
+    socket.on("chat:message", addChatMessage);
+    socket.on("notes:added", addNote);
+    socket.on("notes:updated", updateNote);
+    socket.on("reaction:new", (item) => {
+      const pop = document.createElement("div");
+      pop.className = "reaction-pop";
+      pop.textContent = item.emoji;
+      document.body.appendChild(pop);
+      setTimeout(() => pop.remove(), 1800);
+    });
+
+    let lastObservedTime = null;
+    let lastObservedAt = 0;
+    setInterval(() => {
+      if (isHost && playerReady && player && roomCode) {
+        const state = player.getPlayerState();
+        const now = Date.now();
+        const currentTime = player.getCurrentTime();
+        const playing = state === YT.PlayerState.PLAYING;
+
+        // Detect manual seeks made with the YouTube progress bar and sync them.
+        if (lastObservedTime !== null && lastObservedAt) {
+          const elapsed = (now - lastObservedAt) / 1000;
+          const expected = lastObservedTime + (playing ? elapsed : 0);
+          if (Math.abs(currentTime - expected) > 1.6) {
+            socket.emit("video:control", { action: "seek", currentTime });
+          }
+        }
+        lastObservedTime = currentTime;
+        lastObservedAt = now;
+
+        socket.emit("video:heartbeat", { currentTime, playing });
+      }
+    }, 1000);
+
+    // The YouTube API is loaded after the page. The callback also handles a room
+    // that was joined before the API finished loading.
+    window.onYouTubeIframeAPIReady = () => {
+      if (window.pendingVideo) {
+        const pending = window.pendingVideo;
+        window.pendingVideo = null;
+        loadPlayer(pending.videoId, pending.startAt, pending.shouldPlay);
+      }
+    };
+    const youtubeApi = document.createElement("script");
+    youtubeApi.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(youtubeApi);
+  </script>
+</body>
+</html>
