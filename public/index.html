@@ -52,6 +52,11 @@
     .video-bar input { flex: 1; }
     .video-wrap { position: relative; aspect-ratio: 16 / 9; background: #08090d; border-radius: 12px; overflow: hidden; }
     #player { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .guest-player-shield { position: absolute; inset: 0; z-index: 3; background: transparent; cursor: not-allowed; }
+    .role-badge { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 4px 9px; border-radius: 20px; font-size: 11px; font-weight: 800; letter-spacing: .35px; vertical-align: middle; }
+    .role-badge.host { color: #ffe29a; background: #8c641e33; border: 1px solid #d5a34266; }
+    .role-badge.viewer { color: #bcb4ff; background: #8b7cff20; border: 1px solid #8b7cff55; }
+    .resync-btn { background: #303344; border: 1px solid var(--line); color: #fff; padding: 5px 10px; font-size: 12px; }
     .empty-video { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--muted); pointer-events: none; }
     .empty-video strong { display: block; color: var(--text); font-size: 18px; margin-bottom: 5px; }
     .video-info { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; color: var(--muted); font-size: 12px; }
@@ -122,7 +127,7 @@
     <section id="roomView" class="hidden">
       <div class="room-head">
         <div>
-          <div class="room-title">Your SyncRoom <span id="roomCodeLabel" style="color:#b8afff"></span></div>
+          <div class="room-title">Your SyncRoom <span id="roomCodeLabel" style="color:#b8afff"></span><span id="roleBadge" class="role-badge host">👑 HOST</span></div>
           <div class="room-meta" id="roomRole">You are in the room</div>
         </div>
         <div class="head-actions">
@@ -140,9 +145,10 @@
             </div>
             <div class="video-wrap">
               <div id="player"></div>
+              <div id="guestPlayerShield" class="guest-player-shield hidden" aria-label="Viewer playback is controlled by the host" title="Playback is controlled by the host"></div>
               <div id="emptyVideo" class="empty-video"><div><strong>Ready when you are</strong>Host can paste a YouTube link above to start the watch party.</div></div>
             </div>
-            <div class="video-info"><span id="videoStatus">Waiting for a video</span><span class="sync-pill">● Live sync</span></div>
+            <div class="video-info"><span id="videoStatus">Waiting for a video</span><span><button id="resyncBtn" class="resync-btn hidden">🔄 Resync</button> <span class="sync-pill">● Live sync</span></span></div>
             <div class="reaction-row" aria-label="Send a reaction">
               <button class="reaction" data-emoji="👏" title="Clap">👏</button>
               <button class="reaction" data-emoji="❤️" title="Love">❤️</button>
@@ -196,9 +202,13 @@
     let isHost = false;
     let player = null;
     let playerReady = false;
-    let suppressPlayerEvents = false;
-    let lastHostHeartbeat = 0;
+    let ignoringRemoteSync = false;
+    let ignoreSyncTimer = null;
     let currentVideoId = null;
+    let lastObservedHostTime = null;
+    let lastObservedHostAt = 0;
+    let lastAuthoritativeState = null;
+    let lastResyncRequestAt = 0;
     let toastTimer = null;
     let currentMembers = [];
 
@@ -240,7 +250,11 @@
 
     function setHostUI() {
       $("hostVideoBar").classList.toggle("hidden", !isHost);
-      $("roomRole").textContent = isHost ? "You are the host · You control playback and video changes" : "You are a guest · Playback is controlled by the host";
+      $("guestPlayerShield").classList.toggle("hidden", isHost);
+      $("resyncBtn").classList.toggle("hidden", isHost);
+      $("roleBadge").textContent = isHost ? "👑 HOST" : "Viewer (Synced to Host)";
+      $("roleBadge").className = "role-badge " + (isHost ? "host" : "viewer");
+      $("roomRole").textContent = isHost ? "You control the video and playback for everyone" : "Playback is locked and synchronized to the host";
     }
 
     function createOrJoin(action, code) {
@@ -259,6 +273,13 @@
       $("roomView").classList.remove("hidden");
       $("roomCodeLabel").textContent = `#${roomCode}`;
       setHostUI();
+      lastAuthoritativeState = {
+        videoId: result.state.videoId,
+        currentTime: result.state.currentTime || 0,
+        playing: Boolean(result.state.playing),
+        updatedAt: result.state.updatedAt || Date.now(),
+        hostId: result.state.hostId || result.hostId
+      };
       renderMembers(result.state.participants || []);
       $("chatList").innerHTML = "";
       $("notesList").innerHTML = "";
@@ -284,7 +305,7 @@
       if (!player) {
         player = new YT.Player("player", {
           videoId,
-          playerVars: { playsinline: 1, rel: 0, modestbranding: 1 },
+          playerVars: { playsinline: 1, rel: 0, modestbranding: 1, controls: 1, disablekb: 1 },
           events: {
             onReady: () => {
               playerReady = true;
@@ -305,19 +326,51 @@
       }
     }
 
-    function applyRemoteState(videoId, time, playing) {
-      if (!playerReady || !player) return;
-      suppressPlayerEvents = true;
-      if (player.getVideoData()?.video_id !== videoId) player.loadVideoById({ videoId, startSeconds: Math.max(0, time || 0) });
-      else {
-        player.seekTo(Math.max(0, time || 0), true);
-        if (playing) player.playVideo(); else player.pauseVideo();
+    function withRemoteSync(callback) {
+      ignoringRemoteSync = true;
+      clearTimeout(ignoreSyncTimer);
+      callback();
+      ignoreSyncTimer = setTimeout(() => { ignoringRemoteSync = false; }, 800);
+    }
+
+    function applyRemoteState(videoId, hostTime, hostPlaying) {
+      if (!playerReady || !player || !videoId) return;
+      const targetTime = Math.max(0, Number(hostTime) || 0);
+      const currentId = player.getVideoData()?.video_id;
+      const playerState = player.getPlayerState();
+      const isPlaying = playerState === YT.PlayerState.PLAYING;
+      const drift = Math.abs((player.getCurrentTime() || 0) - targetTime);
+
+      withRemoteSync(() => {
+        if (currentId !== videoId) {
+          player.loadVideoById({ videoId, startSeconds: targetTime });
+          if (!hostPlaying) player.pauseVideo();
+          return;
+        }
+
+        // Small differences are normal network/player timing. Seeking only
+        // beyond 1.5 seconds prevents visible stutter during normal playback.
+        if (drift > 1.5) player.seekTo(targetTime, true);
+        if (hostPlaying && !isPlaying) player.playVideo();
+        if (!hostPlaying && isPlaying) player.pauseVideo();
+      });
+    }
+
+    function requestAuthoritativeSync() {
+      if (!isHost && roomCode) {
+        lastResyncRequestAt = Date.now();
+        socket.emit("video:request-resync");
       }
-      setTimeout(() => { suppressPlayerEvents = false; }, 900);
     }
 
     function onPlayerStateChange(event) {
-      if (!isHost || suppressPlayerEvents || !roomCode) return;
+      if (!roomCode || ignoringRemoteSync) return;
+      if (!isHost) {
+        // A guest may still trigger a player state change through browser or
+        // embedded-player controls. Never accept it; snap back to server state.
+        requestAuthoritativeSync();
+        return;
+      }
       if (event.data === YT.PlayerState.PLAYING) {
         socket.emit("video:control", { action: "play", currentTime: player.getCurrentTime() });
       } else if (event.data === YT.PlayerState.PAUSED) {
@@ -370,6 +423,7 @@
           }
         } else {
           socket.emit("notes:jump-request", { time: note.time });
+          toast("Timestamp request sent to the host.");
         }
       });
       const check = document.createElement("label");
@@ -413,6 +467,12 @@
       const videoId = parseVideoId($("videoUrl").value);
       if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return toast("Please enter a valid YouTube URL or video ID.");
       socket.emit("video:change", { videoId });
+    });
+
+    $("resyncBtn").addEventListener("click", () => {
+      if (isHost) return;
+      socket.emit("video:request-resync");
+      toast("Resync requested from host.");
     });
 
     $("copyInviteBtn").addEventListener("click", async () => {
@@ -504,22 +564,36 @@
     socket.on("room:host", ({ hostId: nextHost }) => {
       hostId = nextHost;
       isHost = socket.id === hostId;
+      lastObservedHostTime = null;
+      lastObservedHostAt = 0;
       setHostUI();
       toast(isHost ? "You are now the room host." : "The room host changed.");
+      if (!isHost) requestAuthoritativeSync();
     });
-    socket.on("video:change", ({ videoId, by }) => {
+    socket.on("video:change", ({ videoId, currentTime = 0, playing = false, updatedAt = Date.now(), hostId: activeHostId, by }) => {
       currentVideoId = videoId;
-      loadPlayer(videoId, 0, false);
+      lastAuthoritativeState = { videoId, currentTime, playing, updatedAt, hostId: activeHostId || hostId };
+      loadPlayer(videoId, currentTime, playing);
       if (by !== socket.id) toast("Host changed the video.");
     });
-    socket.on("video:control", ({ action, currentTime, by }) => {
-      if (by === socket.id && isHost) return;
-      if (!playerReady || !player) return;
-      suppressPlayerEvents = true;
-      if (action === "seek") player.seekTo(currentTime, true);
-      if (action === "play") { player.seekTo(currentTime, true); player.playVideo(); }
-      if (action === "pause") { player.seekTo(currentTime, true); player.pauseVideo(); }
-      setTimeout(() => { suppressPlayerEvents = false; }, 700);
+    socket.on("video:sync", (state) => {
+      lastAuthoritativeState = state;
+      if (state.hostId) {
+        hostId = state.hostId;
+        isHost = socket.id === hostId;
+        setHostUI();
+      }
+      if (isHost || !state.videoId) return;
+      currentVideoId = state.videoId;
+      if (!playerReady || !player) {
+        window.pendingVideo = { videoId: state.videoId, startAt: state.currentTime, shouldPlay: state.playing };
+        return;
+      }
+      applyRemoteState(state.videoId, state.currentTime, state.playing);
+    });
+    socket.on("notes:jump-requested", ({ time }) => {
+      if (!isHost) return;
+      toast(`A guest requested a jump to ${formatTime(time)}. Use the note timestamp to review it.`);
     });
     socket.on("chat:message", addChatMessage);
     socket.on("notes:added", addNote);
@@ -532,29 +606,44 @@
       setTimeout(() => pop.remove(), 1800);
     });
 
-    let lastObservedTime = null;
-    let lastObservedAt = 0;
     setInterval(() => {
-      if (isHost && playerReady && player && roomCode) {
-        const state = player.getPlayerState();
-        const now = Date.now();
-        const currentTime = player.getCurrentTime();
-        const playing = state === YT.PlayerState.PLAYING;
-
-        // Detect manual seeks made with the YouTube progress bar and sync them.
-        if (lastObservedTime !== null && lastObservedAt) {
-          const elapsed = (now - lastObservedAt) / 1000;
-          const expected = lastObservedTime + (playing ? elapsed : 0);
-          if (Math.abs(currentTime - expected) > 1.6) {
-            socket.emit("video:control", { action: "seek", currentTime });
+      if (!isHost) {
+        // Detect a guest-side play/pause/seek attempt even if it did not
+        // generate a YouTube state-change event. Ask the server for the
+        // authoritative host state as soon as drift exceeds the tolerance.
+        if (playerReady && player && lastAuthoritativeState?.videoId && Date.now() - lastResyncRequestAt > 900) {
+          const state = lastAuthoritativeState;
+          const elapsed = Math.max(0, (Date.now() - (state.updatedAt || Date.now())) / 1000);
+          const expectedTime = Math.max(0, Number(state.currentTime) + (state.playing ? elapsed : 0));
+          const localTime = player.getCurrentTime() || 0;
+          const localPlaying = player.getPlayerState() === YT.PlayerState.PLAYING;
+          if (Math.abs(localTime - expectedTime) > 1.5 || localPlaying !== Boolean(state.playing)) {
+            requestAuthoritativeSync();
           }
         }
-        lastObservedTime = currentTime;
-        lastObservedAt = now;
-
-        socket.emit("video:heartbeat", { currentTime, playing });
+        return;
       }
-    }, 1000);
+      if (!playerReady || !player || !roomCode) return;
+      const state = player.getPlayerState();
+      const currentTime = player.getCurrentTime();
+      const playing = state === YT.PlayerState.PLAYING;
+      const now = Date.now();
+
+      // Detect a manual host seek by comparing against expected playback time.
+      if (lastObservedHostTime !== null && lastObservedHostAt) {
+        const elapsed = (now - lastObservedHostAt) / 1000;
+        const expected = lastObservedHostTime + (playing ? elapsed : 0);
+        if (Math.abs(currentTime - expected) > 1.5) {
+          socket.emit("video:control", { action: "seek", currentTime });
+        }
+      }
+      lastObservedHostTime = currentTime;
+      lastObservedHostAt = now;
+
+      // Server stores this as the authoritative timestamp and broadcasts it
+      // to guests every two seconds.
+      socket.emit("video:heartbeat", { currentTime, playing });
+    }, 2000);
 
     // The YouTube API is loaded after the page. The callback also handles a room
     // that was joined before the API finished loading.
