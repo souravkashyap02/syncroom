@@ -40,6 +40,7 @@
     .join-row input { letter-spacing: 3px; text-align: center; font-weight: 800; }
     .hint { color: var(--muted); font-size: 12px; margin-top: 14px; }
     .hidden { display: none !important; }
+    .connection-pill { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid var(--line); border-radius:20px; background:#191b24; color:var(--green); font-size:12px; font-weight:750; white-space:nowrap; }
     .room-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
     .room-title { font-size: 22px; font-weight: 800; }
     .room-meta { color: var(--muted); font-size: 13px; }
@@ -52,7 +53,7 @@
     .video-bar input { flex: 1; }
     .video-wrap { position: relative; aspect-ratio: 16 / 9; background: #08090d; border-radius: 12px; overflow: hidden; }
     #player { position: absolute; inset: 0; width: 100%; height: 100%; }
-    .guest-player-shield { position: absolute; inset: 0; z-index: 3; background: transparent; cursor: not-allowed; }
+    .guest-player-shield { position: absolute; inset: 0; z-index: 3; pointer-events: auto; background: transparent; cursor: not-allowed; }
     .guest-join-overlay { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 20px; background: #08090dcc; text-align: center; }
     .guest-join-card { max-width: 360px; padding: 18px 20px; border: 1px solid #ffffff2b; border-radius: 14px; background: #191b24f2; box-shadow: 0 12px 36px #0009; }
     .guest-join-card p { margin: 7px 0 13px; color: var(--muted); font-size: 13px; }
@@ -76,7 +77,8 @@
     .chat-item { background: var(--panel2); border-radius: 10px; padding: 9px 11px; overflow-wrap: anywhere; }
     .chat-name { font-size: 12px; font-weight: 800; color: #b8afff; margin-right: 7px; }
     .chat-time { float: right; color: #777e90; font-size: 10px; }
-    .chat-form { display: flex; gap: 7px; }
+    .chat-form { display: flex; gap: 7px; position: relative; z-index: 1; pointer-events: auto; }
+    #chatInput, #chatForm button { pointer-events: auto; }
     .chat-form input { min-width: 0; }
     .notes-form { display: grid; gap: 8px; }
     .notes-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 10px; }
@@ -103,7 +105,7 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">▶</span> SyncRoom</div>
-    <div class="top-status" id="connectionStatus">Connecting…</div>
+    <div class="connection-pill" id="connectionStatus">🟡 Reconnecting...</div>
   </header>
 
   <main>
@@ -207,10 +209,21 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script>
-    const socket = io();
+    const socket = io({
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      timeout: 20000,
+      autoConnect: true
+    });
     const $ = (id) => document.getElementById(id);
     let roomCode = null;
     let hostId = null;
+    let roomNickname = null;
+    let savedHostStatus = false;
+    let isRejoining = false;
+    let wakeLock = null;
+    let lastJoinAttemptAt = 0;
     let isHost = false;
     let player = null;
     let playerReady = false;
@@ -236,6 +249,57 @@
 
     function nickname() {
       return $("nickname").value.trim().slice(0, 24) || "Guest";
+    }
+
+    function saveRoomSession() {
+      if (!roomCode) return;
+      try {
+        sessionStorage.setItem("syncroom-session", JSON.stringify({ roomId: roomCode, nickname: roomNickname || nickname(), isHost: Boolean(isHost) }));
+      } catch (_) {}
+    }
+
+    function clearRoomSession() {
+      try { sessionStorage.removeItem("syncroom-session"); } catch (_) {}
+    }
+
+    function setConnectionStatus(state) {
+      const el = $("connectionStatus");
+      const values = {
+        connected: ["🟢 Connected", "var(--green)"],
+        reconnecting: ["🟡 Reconnecting...", "#f0c66b"],
+        offline: ["🔴 Offline", "var(--danger)"]
+      };
+      const [label, color] = values[state] || values.offline;
+      el.textContent = label;
+      el.style.color = color;
+    }
+
+    async function requestScreenWakeLock() {
+      if (!roomCode || !("wakeLock" in navigator)) return;
+      try {
+        if (wakeLock && !wakeLock.released) return;
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      } catch (_) {
+        // Wake Lock is optional and may be denied by the browser or battery saver.
+      }
+    }
+
+    function rejoinSavedRoom() {
+      if (!socket.connected || !roomCode || !roomNickname || isRejoining) return;
+      isRejoining = true;
+      lastJoinAttemptAt = Date.now();
+      socket.emit("room:join", { code: roomCode, nickname: roomNickname }, (result) => {
+        isRejoining = false;
+        if (!result?.ok) {
+          setConnectionStatus("offline");
+          toast(result?.error || "Could not reconnect to this room.");
+          return;
+        }
+        enterRoom(result, { reconnect: true });
+        requestScreenWakeLock();
+        if (!isHost) requestAuthoritativeSync();
+      });
     }
 
     function formatTime(seconds) {
@@ -279,17 +343,23 @@
     }
 
     function createOrJoin(action, code) {
+      if (!socket.connected) { toast("Connecting... please try again in a moment."); socket.connect(); return; }
       const event = action === "create" ? "room:create" : "room:join";
-      socket.emit(event, { nickname: nickname(), code }, (result) => {
+      const chosenNickname = nickname();
+      socket.emit(event, { nickname: chosenNickname, code }, (result) => {
         if (!result?.ok) return toast(result?.error || "Could not enter room.");
+        roomNickname = chosenNickname;
         enterRoom(result);
       });
     }
 
-    function enterRoom(result) {
+    function enterRoom(result, options = {}) {
       roomCode = result.code;
+      roomNickname = roomNickname || nickname();
       hostId = result.hostId;
       isHost = socket.id === hostId;
+      savedHostStatus = isHost;
+      saveRoomSession();
       $("welcome").classList.add("hidden");
       $("roomView").classList.remove("hidden");
       $("roomCodeLabel").textContent = `#${roomCode}`;
@@ -313,7 +383,8 @@
       } else {
         $("emptyVideo").classList.remove("hidden");
       }
-      toast(isHost ? "Room created. Invite your team!" : "Joined room successfully.");
+      requestScreenWakeLock();
+      if (!options.reconnect) toast(isHost ? "Room created. Invite your team!" : "Joined room successfully.");
     }
 
     function loadPlayer(videoId, startAt = 0, shouldPlay = false) {
@@ -551,6 +622,10 @@
 
     $("leaveBtn").addEventListener("click", () => {
       socket.emit("room:leave");
+      clearRoomSession();
+      if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+      roomNickname = null;
+      savedHostStatus = false;
       roomCode = null;
       hostId = null;
       isHost = false;
@@ -571,6 +646,12 @@
       const input = $("chatInput");
       const message = input.value.trim();
       if (!message) return;
+      if (!socket.connected) {
+        setConnectionStatus("reconnecting");
+        socket.connect();
+        toast("Message kept in the box. It will be ready to send when reconnected.");
+        return;
+      }
       socket.emit("chat:send", { message });
       input.value = "";
     });
@@ -640,8 +721,20 @@
     });
 
     socket.on("connect", () => {
-      $("connectionStatus").textContent = "● Connected";
-      $("connectionStatus").style.color = "var(--green)";
+      setConnectionStatus("connected");
+      if (roomCode && roomNickname) {
+        rejoinSavedRoom();
+        return;
+      }
+      let saved = null;
+      try { saved = JSON.parse(sessionStorage.getItem("syncroom-session") || "null"); } catch (_) {}
+      if (saved?.roomId && /^\d{6}$/.test(String(saved.roomId)) && saved.nickname) {
+        roomCode = String(saved.roomId);
+        roomNickname = String(saved.nickname).slice(0, 24);
+        savedHostStatus = Boolean(saved.isHost);
+        rejoinSavedRoom();
+        return;
+      }
       const inviteCode = new URLSearchParams(location.search).get("room");
       if (inviteCode && !roomCode && /^\d{6}$/.test(inviteCode)) {
         $("roomCode").value = inviteCode;
@@ -649,9 +742,26 @@
       }
     });
     socket.on("disconnect", () => {
-      $("connectionStatus").textContent = "Reconnecting…";
-      $("connectionStatus").style.color = "var(--muted)";
+      setConnectionStatus("reconnecting");
+      isRejoining = false;
     });
+    socket.on("connect_error", () => setConnectionStatus("reconnecting"));
+    socket.io.on("reconnect_attempt", () => setConnectionStatus("reconnecting"));
+    socket.io.on("reconnect_failed", () => setConnectionStatus("offline"));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      requestScreenWakeLock();
+      if (!roomCode) return;
+      if (!socket.connected) {
+        setConnectionStatus("reconnecting");
+        socket.connect();
+        return;
+      }
+      // Re-join idempotently to restore room membership if the mobile OS
+      // suspended the transport without a clean disconnect event.
+      rejoinSavedRoom();
+    });
+
     socket.on("room:members", renderMembers);
     socket.on("room:host", ({ hostId: nextHost }) => {
       hostId = nextHost;
@@ -659,6 +769,7 @@
       lastObservedHostTime = null;
       lastObservedHostAt = 0;
       setHostUI();
+      saveRoomSession();
       toast(isHost ? "You are now the room host." : "The room host changed.");
       if (!isHost) requestAuthoritativeSync();
     });
