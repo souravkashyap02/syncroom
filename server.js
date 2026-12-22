@@ -34,14 +34,20 @@ function validVideoId(value) {
   return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
 }
 
-function snapshot(room) {
+function getPlaybackState(room) {
   return {
-    code: room.code,
-    hostId: room.hostId,
     videoId: room.videoId,
     currentTime: room.currentTime,
     playing: room.playing,
     updatedAt: room.updatedAt,
+    hostId: room.hostId
+  };
+}
+
+function snapshot(room) {
+  return {
+    code: room.code,
+    ...getPlaybackState(room),
     participants: [...room.members.values()].map(({ id, nickname }) => ({ id, nickname })),
     chat: room.chat.slice(-100),
     reactions: room.reactions.slice(-30),
@@ -53,20 +59,30 @@ function broadcastMembers(room) {
   io.to(room.code).emit("room:members", [...room.members.values()].map(({ id, nickname }) => ({ id, nickname })));
 }
 
+function sendPlaybackState(room, target = room.code) {
+  io.to(target).emit("video:sync", getPlaybackState(room));
+}
+
 function removeMember(socket) {
   const code = socket.data.roomCode;
   if (!code) return;
   const room = rooms.get(code);
-  if (!room) return;
+  if (!room) {
+    socket.data.roomCode = null;
+    return;
+  }
 
   room.members.delete(socket.id);
   socket.leave(code);
   socket.data.roomCode = null;
 
   if (room.hostId === socket.id) {
+    // Map preserves join order, so the earliest remaining member becomes host.
     const nextHost = room.members.keys().next().value || null;
     room.hostId = nextHost;
+    room.updatedAt = Date.now();
     io.to(code).emit("room:host", { hostId: nextHost });
+    sendPlaybackState(room);
   }
 
   if (room.members.size === 0) {
@@ -109,6 +125,8 @@ io.on("connection", (socket) => {
 
     const member = { id: socket.id, nickname: cleanText(nickname, 24) || "Guest" };
     room.members.set(socket.id, member);
+    // Defensive fallback: the first member in a room with no host becomes host.
+    if (!room.hostId) room.hostId = socket.id;
     socket.join(safeCode);
     socket.data.roomCode = safeCode;
     callback({ ok: true, code: safeCode, hostId: room.hostId, state: snapshot(room) });
@@ -126,19 +144,30 @@ io.on("connection", (socket) => {
     room.currentTime = 0;
     room.playing = false;
     room.updatedAt = Date.now();
-    io.to(room.code).emit("video:change", { videoId: id, by: socket.id });
+    io.to(room.code).emit("video:change", { videoId: id, ...getPlaybackState(room), by: socket.id });
   });
 
   socket.on("video:control", ({ action, currentTime } = {}) => {
     const room = rooms.get(socket.data.roomCode);
-    if (!room || room.hostId !== socket.id) return;
+    if (!room) return;
+
+    // Guests can never change playback. If they try, immediately return the
+    // authoritative host state to that guest so their player snaps back.
+    if (room.hostId !== socket.id) {
+      sendPlaybackState(room, socket.id);
+      return;
+    }
+
     if (!["play", "pause", "seek"].includes(action)) return;
     const time = Number(currentTime);
     if (!Number.isFinite(time) || time < 0 || time > 86400) return;
+
     room.currentTime = time;
-    room.playing = action === "play";
+    if (action === "play") room.playing = true;
+    if (action === "pause") room.playing = false;
+    // A seek does not alter the current play/pause state.
     room.updatedAt = Date.now();
-    io.to(room.code).emit("video:control", { action, currentTime: time, by: socket.id });
+    sendPlaybackState(room);
   });
 
   socket.on("video:heartbeat", ({ currentTime, playing } = {}) => {
@@ -149,6 +178,14 @@ io.on("connection", (socket) => {
     room.currentTime = time;
     room.playing = Boolean(playing);
     room.updatedAt = Date.now();
+    // Broadcast every host heartbeat so guests can correct drift gently.
+    sendPlaybackState(room);
+  });
+
+  socket.on("video:request-resync", () => {
+    const room = rooms.get(socket.data.roomCode);
+    if (!room || room.hostId === socket.id) return;
+    sendPlaybackState(room, socket.id);
   });
 
   socket.on("chat:send", ({ message } = {}) => {
@@ -196,12 +233,12 @@ io.on("connection", (socket) => {
 
   socket.on("notes:jump-request", ({ time } = {}) => {
     const room = rooms.get(socket.data.roomCode);
-    if (!room || !room.videoId) return;
+    if (!room || !room.videoId || room.hostId === socket.id) return;
     const target = Number(time);
     if (!Number.isFinite(target) || target < 0 || target > 86400) return;
-    room.currentTime = target;
-    room.updatedAt = Date.now();
-    io.to(room.code).emit("video:control", { action: "seek", currentTime: target, by: socket.id });
+    // A guest's note click is a request, not authority to seek. The host is
+    // notified and may choose to seek; all clients remain host-controlled.
+    io.to(room.hostId).emit("notes:jump-requested", { time: target, requester: socket.id });
   });
 
   socket.on("notes:toggle", ({ id, done } = {}) => {
