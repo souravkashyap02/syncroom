@@ -7,7 +7,9 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: "*" },
-  maxHttpBufferSize: 1e6
+  maxHttpBufferSize: 1e6,
+  pingInterval: 25000,
+  pingTimeout: 60000
 });
 
 const PORT = process.env.PORT || 3000;
@@ -131,12 +133,13 @@ io.on("connection", (socket) => {
   });
 
   socket.on("room:join", ({ code, nickname } = {}, callback = () => {}) => {
-    removeMember(socket);
     const safeCode = cleanText(code, 6);
     const room = rooms.get(safeCode);
     if (!room) return callback({ ok: false, error: "Room not found. Check the 6-digit code." });
 
-    const member = { id: socket.id, nickname: cleanText(nickname, 24) || "Guest" };
+    // Repeated join requests after mobile wake/reconnect are safe and idempotent.
+    if (socket.data.roomCode && socket.data.roomCode !== safeCode) removeMember(socket);
+    const member = { id: socket.id, nickname: cleanText(nickname, 24) || room.members.get(socket.id)?.nickname || "Guest" };
     room.members.set(socket.id, member);
     // Defensive fallback: the first member in a room with no host becomes host.
     if (!room.hostId) room.hostId = socket.id;
@@ -144,6 +147,7 @@ io.on("connection", (socket) => {
     socket.data.roomCode = safeCode;
     callback({ ok: true, code: safeCode, hostId: room.hostId, state: snapshot(room) });
     broadcastMembers(room);
+    sendPlaybackState(room, socket.id);
   });
 
   socket.on("room:leave", () => removeMember(socket));
