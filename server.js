@@ -39,9 +39,17 @@ function getPlaybackState(room) {
     videoId: room.videoId,
     currentTime: room.currentTime,
     playing: room.playing,
+    isPlaying: room.playing,
     updatedAt: room.updatedAt,
+    lastUpdate: room.updatedAt,
     hostId: room.hostId
   };
+}
+
+function updatePlaybackState(room, currentTime, playing) {
+  room.currentTime = currentTime;
+  room.playing = Boolean(playing);
+  room.updatedAt = Date.now();
 }
 
 function snapshot(room) {
@@ -61,6 +69,11 @@ function broadcastMembers(room) {
 
 function sendPlaybackState(room, target = room.code) {
   io.to(target).emit("video:sync", getPlaybackState(room));
+}
+
+// Host-originated changes are sent to every other socket in the room.
+function broadcastPlaybackToGuests(hostSocket, room) {
+  hostSocket.to(room.code).emit("video:sync", getPlaybackState(room));
 }
 
 function removeMember(socket) {
@@ -141,9 +154,7 @@ io.on("connection", (socket) => {
     const id = validVideoId(videoId);
     if (!id) return;
     room.videoId = id;
-    room.currentTime = 0;
-    room.playing = false;
-    room.updatedAt = Date.now();
+    updatePlaybackState(room, 0, false);
     io.to(room.code).emit("video:change", { videoId: id, ...getPlaybackState(room), by: socket.id });
   });
 
@@ -162,12 +173,10 @@ io.on("connection", (socket) => {
     const time = Number(currentTime);
     if (!Number.isFinite(time) || time < 0 || time > 86400) return;
 
-    room.currentTime = time;
-    if (action === "play") room.playing = true;
-    if (action === "pause") room.playing = false;
-    // A seek does not alter the current play/pause state.
-    room.updatedAt = Date.now();
-    sendPlaybackState(room);
+    const nextPlaying = action === "play" ? true : action === "pause" ? false : room.playing;
+    // A seek updates the timestamp but preserves the current play/pause state.
+    updatePlaybackState(room, time, nextPlaying);
+    broadcastPlaybackToGuests(socket, room);
   });
 
   socket.on("video:heartbeat", ({ currentTime, playing } = {}) => {
@@ -175,11 +184,9 @@ io.on("connection", (socket) => {
     if (!room || room.hostId !== socket.id) return;
     const time = Number(currentTime);
     if (!Number.isFinite(time) || time < 0 || time > 86400) return;
-    room.currentTime = time;
-    room.playing = Boolean(playing);
-    room.updatedAt = Date.now();
-    // Broadcast every host heartbeat so guests can correct drift gently.
-    sendPlaybackState(room);
+    updatePlaybackState(room, time, Boolean(playing));
+    // The 2-second host heartbeat is broadcast to every guest, not echoed to the host.
+    broadcastPlaybackToGuests(socket, room);
   });
 
   socket.on("video:request-resync", () => {
