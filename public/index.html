@@ -53,6 +53,10 @@
     .video-wrap { position: relative; aspect-ratio: 16 / 9; background: #08090d; border-radius: 12px; overflow: hidden; }
     #player { position: absolute; inset: 0; width: 100%; height: 100%; }
     .guest-player-shield { position: absolute; inset: 0; z-index: 3; background: transparent; cursor: not-allowed; }
+    .guest-join-overlay { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 20px; background: #08090dcc; text-align: center; }
+    .guest-join-card { max-width: 360px; padding: 18px 20px; border: 1px solid #ffffff2b; border-radius: 14px; background: #191b24f2; box-shadow: 0 12px 36px #0009; }
+    .guest-join-card p { margin: 7px 0 13px; color: var(--muted); font-size: 13px; }
+    .guest-unmute { position: absolute; z-index: 6; right: 12px; top: 12px; padding: 7px 11px; font-size: 12px; background: #292c38ed; border: 1px solid #ffffff44; }
     .role-badge { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 4px 9px; border-radius: 20px; font-size: 11px; font-weight: 800; letter-spacing: .35px; vertical-align: middle; }
     .role-badge.host { color: #ffe29a; background: #8c641e33; border: 1px solid #d5a34266; }
     .role-badge.viewer { color: #bcb4ff; background: #8b7cff20; border: 1px solid #8b7cff55; }
@@ -146,6 +150,14 @@
             <div class="video-wrap">
               <div id="player"></div>
               <div id="guestPlayerShield" class="guest-player-shield hidden" aria-label="Viewer playback is controlled by the host" title="Playback is controlled by the host"></div>
+              <div id="guestJoinOverlay" class="guest-join-overlay hidden">
+                <div class="guest-join-card">
+                  <strong>Ready to watch together?</strong>
+                  <p>Click once to enable playback on this device and sync with the host.</p>
+                  <button id="joinPlaybackBtn">▶ Click to Join Playback &amp; Sync</button>
+                </div>
+              </div>
+              <button id="guestUnmuteBtn" class="guest-unmute hidden" type="button">🔊 Unmute</button>
               <div id="emptyVideo" class="empty-video"><div><strong>Ready when you are</strong>Host can paste a YouTube link above to start the watch party.</div></div>
             </div>
             <div class="video-info"><span id="videoStatus">Waiting for a video</span><span><button id="resyncBtn" class="resync-btn hidden">🔄 Resync</button> <span class="sync-pill">● Live sync</span></span></div>
@@ -202,6 +214,9 @@
     let isHost = false;
     let player = null;
     let playerReady = false;
+    let guestPlaybackUnlocked = false;
+    let guestMutedFallback = false;
+    let guestPlayFallbackTimer = null;
     let ignoringRemoteSync = false;
     let ignoreSyncTimer = null;
     let currentVideoId = null;
@@ -251,6 +266,12 @@
     function setHostUI() {
       $("hostVideoBar").classList.toggle("hidden", !isHost);
       $("guestPlayerShield").classList.toggle("hidden", isHost);
+      if (isHost) {
+        $("guestJoinOverlay").classList.add("hidden");
+        $("guestUnmuteBtn").classList.add("hidden");
+      } else if (!guestPlaybackUnlocked && currentVideoId) {
+        $("guestJoinOverlay").classList.remove("hidden");
+      }
       $("resyncBtn").classList.toggle("hidden", isHost);
       $("roleBadge").textContent = isHost ? "👑 HOST" : "Viewer (Synced to Host)";
       $("roleBadge").className = "role-badge " + (isHost ? "host" : "viewer");
@@ -287,6 +308,7 @@
       (result.state.notes || []).forEach(addNote);
       if (result.state.videoId) {
         currentVideoId = result.state.videoId;
+        if (!isHost) $("guestJoinOverlay").classList.remove("hidden");
         loadPlayer(result.state.videoId, result.state.currentTime || 0, result.state.playing);
       } else {
         $("emptyVideo").classList.remove("hidden");
@@ -333,6 +355,36 @@
       ignoreSyncTimer = setTimeout(() => { ignoringRemoteSync = false; }, 800);
     }
 
+    function startGuestPlayback(targetTime) {
+      if (!playerReady || !player) return;
+      const drift = Math.abs((player.getCurrentTime() || 0) - targetTime);
+      withRemoteSync(() => {
+        if (drift > 1.5) player.seekTo(targetTime, true);
+        // Try audible playback first after the guest's explicit join click.
+        if (guestPlaybackUnlocked && !guestMutedFallback) {
+          player.unMute();
+          player.playVideo();
+          clearTimeout(guestPlayFallbackTimer);
+          guestPlayFallbackTimer = setTimeout(() => {
+            if (!isHost && playerReady && player && player.getPlayerState() !== YT.PlayerState.PLAYING) {
+              // Browsers may reject audible autoplay. Muted autoplay is broadly permitted.
+              guestMutedFallback = true;
+              player.mute();
+              player.playVideo();
+              $("guestUnmuteBtn").classList.remove("hidden");
+            }
+          }, 900);
+        } else {
+          // Until the guest has interacted, use muted playback so browser
+          // autoplay policies do not leave the video frozen.
+          guestMutedFallback = true;
+          player.mute();
+          player.playVideo();
+          $("guestUnmuteBtn").classList.remove("hidden");
+        }
+      });
+    }
+
     function applyRemoteState(videoId, hostTime, hostPlaying) {
       if (!playerReady || !player || !videoId) return;
       const targetTime = Math.max(0, Number(hostTime) || 0);
@@ -343,16 +395,27 @@
 
       withRemoteSync(() => {
         if (currentId !== videoId) {
-          player.loadVideoById({ videoId, startSeconds: targetTime });
-          if (!hostPlaying) player.pauseVideo();
+          if (!isHost && hostPlaying) {
+            player.loadVideoById({ videoId, startSeconds: targetTime });
+            // Start muted while the guest is waiting for/has not completed the unlock gesture.
+            if (!guestPlaybackUnlocked) {
+              player.mute();
+              player.playVideo();
+            }
+          } else {
+            player.loadVideoById({ videoId, startSeconds: targetTime });
+            if (!hostPlaying) player.pauseVideo();
+          }
           return;
         }
 
-        // Small differences are normal network/player timing. Seeking only
-        // beyond 1.5 seconds prevents visible stutter during normal playback.
-        if (drift > 1.5) player.seekTo(targetTime, true);
-        if (hostPlaying && !isPlaying) player.playVideo();
-        if (!hostPlaying && isPlaying) player.pauseVideo();
+        if (hostPlaying && !isHost) {
+          startGuestPlayback(targetTime);
+        } else {
+          if (drift > 1.5) player.seekTo(targetTime, true);
+          if (hostPlaying && !isPlaying) player.playVideo();
+          if (!hostPlaying && isPlaying) player.pauseVideo();
+        }
       });
     }
 
@@ -492,6 +555,11 @@
       hostId = null;
       isHost = false;
       currentVideoId = null;
+      guestPlaybackUnlocked = false;
+      guestMutedFallback = false;
+      clearTimeout(guestPlayFallbackTimer);
+      $("guestJoinOverlay").classList.add("hidden");
+      $("guestUnmuteBtn").classList.add("hidden");
       if (player && player.destroy) { player.destroy(); player = null; playerReady = false; }
       $("roomView").classList.add("hidden");
       $("welcome").classList.remove("hidden");
@@ -547,6 +615,30 @@
       button.addEventListener("click", () => socket.emit("reaction:send", { emoji: button.dataset.emoji }));
     });
 
+    $("joinPlaybackBtn").addEventListener("click", () => {
+      guestPlaybackUnlocked = true;
+      $("guestJoinOverlay").classList.add("hidden");
+      if (playerReady && player && lastAuthoritativeState?.videoId) {
+        const state = lastAuthoritativeState;
+        const elapsed = Math.max(0, (Date.now() - (state.updatedAt || Date.now())) / 1000);
+        const target = Math.max(0, Number(state.currentTime) + (state.playing ? elapsed : 0));
+        if (state.playing) startGuestPlayback(target);
+        else {
+          player.unMute();
+          if (Math.abs((player.getCurrentTime() || 0) - target) > 1.5) player.seekTo(target, true);
+        }
+      }
+      requestAuthoritativeSync();
+    });
+
+    $("guestUnmuteBtn").addEventListener("click", () => {
+      if (!playerReady || !player) return;
+      player.unMute();
+      guestMutedFallback = false;
+      $("guestUnmuteBtn").classList.add("hidden");
+      if (lastAuthoritativeState?.playing) player.playVideo();
+    });
+
     socket.on("connect", () => {
       $("connectionStatus").textContent = "● Connected";
       $("connectionStatus").style.color = "var(--green)";
@@ -572,6 +664,7 @@
     });
     socket.on("video:change", ({ videoId, currentTime = 0, playing = false, updatedAt = Date.now(), hostId: activeHostId, by }) => {
       currentVideoId = videoId;
+      if (!isHost && !guestPlaybackUnlocked) $("guestJoinOverlay").classList.remove("hidden");
       lastAuthoritativeState = { videoId, currentTime, playing, updatedAt, hostId: activeHostId || hostId };
       loadPlayer(videoId, currentTime, playing);
       if (by !== socket.id) toast("Host changed the video.");
